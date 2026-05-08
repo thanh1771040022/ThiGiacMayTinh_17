@@ -46,8 +46,35 @@ class UBFCrPPGLoader(BaseLoader):
         data_dirs = glob.glob(data_path + os.sep + "subject*")
         if not data_dirs:
             raise ValueError(self.dataset_name + " data paths empty!")
-        dirs = [{"index": re.search(
-            'subject(\d+)', data_dir).group(0), "path": data_dir} for data_dir in data_dirs]
+
+        resolved_data_dirs = []
+        for data_dir in data_dirs:
+            direct_video = os.path.join(data_dir, "vid.avi")
+            direct_label = os.path.join(data_dir, "ground_truth.txt")
+            if os.path.isfile(direct_video) and os.path.isfile(direct_label):
+                resolved_data_dirs.append(data_dir)
+                continue
+
+            nested_subject_dirs = glob.glob(os.path.join(data_dir, "subject*"))
+            nested_with_files = [
+                nested_dir for nested_dir in nested_subject_dirs
+                if os.path.isfile(os.path.join(nested_dir, "vid.avi"))
+                and os.path.isfile(os.path.join(nested_dir, "ground_truth.txt"))
+            ]
+            if nested_with_files:
+                resolved_data_dirs.append(nested_with_files[0])
+                continue
+
+            raise ValueError(
+                f"{self.dataset_name} missing vid.avi or ground_truth.txt under: {data_dir}")
+
+        dirs = []
+        for data_dir in resolved_data_dirs:
+            subject_match = re.search(r'subject(\d+)', data_dir)
+            if subject_match is None:
+                raise ValueError(
+                    f"{self.dataset_name} failed to parse subject index from path: {data_dir}")
+            dirs.append({"index": subject_match.group(0), "path": data_dir})
         return dirs
 
     def split_raw_data(self, data_dirs, begin, end):
@@ -96,14 +123,45 @@ class UBFCrPPGLoader(BaseLoader):
     def read_video(video_file):
         """Reads a video file, returns frames(T, H, W, 3) """
         VidObj = cv2.VideoCapture(video_file)
+        if not VidObj.isOpened():
+            raise ValueError(f"Failed to open UBFC-rPPG video file: {video_file}")
         VidObj.set(cv2.CAP_PROP_POS_MSEC, 0)
+
+        expected_frame_count = int(VidObj.get(cv2.CAP_PROP_FRAME_COUNT))
         success, frame = VidObj.read()
-        frames = list()
+        if not success:
+            VidObj.release()
+            raise ValueError(f"Unable to read first frame from video file: {video_file}")
+
+        frame = cv2.cvtColor(np.array(frame), cv2.COLOR_BGR2RGB)
+        if expected_frame_count > 0:
+            frame_h, frame_w = frame.shape[:2]
+            frames = np.empty((expected_frame_count, frame_h, frame_w, 3), dtype=np.uint8)
+            frame_count = 0
+            while success:
+                frames[frame_count] = np.asarray(frame)
+                frame_count += 1
+                success, frame = VidObj.read()
+                if success:
+                    frame = cv2.cvtColor(np.array(frame), cv2.COLOR_BGR2RGB)
+
+            VidObj.release()
+            if frame_count == 0:
+                raise ValueError(f"No valid frames found in video file: {video_file}")
+            if frame_count != expected_frame_count:
+                return frames[:frame_count]
+            return frames
+
+        frames = [np.asarray(frame)]
+        success, frame = VidObj.read()
         while success:
             frame = cv2.cvtColor(np.array(frame), cv2.COLOR_BGR2RGB)
             frame = np.asarray(frame)
             frames.append(frame)
             success, frame = VidObj.read()
+        VidObj.release()
+        if not frames:
+            raise ValueError(f"No valid frames found in video file: {video_file}")
         return np.asarray(frames)
 
     @staticmethod

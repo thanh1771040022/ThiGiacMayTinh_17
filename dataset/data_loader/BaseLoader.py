@@ -483,8 +483,21 @@ class BaseLoader(Dataset):
         Returns:
             file_list_dict(Dict): Dictionary containing information regarding processed data ( path names)
         """
+        env_multi_process_quota = os.getenv("RPPG_PREPROCESS_PROCESSES")
+        if env_multi_process_quota is not None:
+            try:
+                multi_process_quota = max(1, int(env_multi_process_quota))
+            except ValueError as exc:
+                raise ValueError(
+                    "RPPG_PREPROCESS_PROCESSES must be a positive integer."
+                ) from exc
+        elif os.name == "nt":
+            # On Windows, reading many full-resolution videos in parallel can quickly OOM.
+            multi_process_quota = 1
+
         print('Preprocessing dataset...')
         file_num = len(data_dirs)
+        multi_process_quota = max(1, min(multi_process_quota, file_num))
         choose_range = range(0, file_num)
         pbar = tqdm(list(choose_range))
 
